@@ -2,7 +2,7 @@ require("dotenv").config();
 const express = require("express");
 const helmet = require("helmet");
 const path = require("path");
-const { GoogleGenerativeAI } = require("@google/generative-ai");
+const { GoogleGenAI } = require("@google/genai");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -12,7 +12,8 @@ app.use(express.static(path.join(__dirname, "public")));
 
 app.get("/api/health", (_req, res) => res.json({
   ok: true, name: "AI Agent", provider: "Gemini",
-  configured: Boolean(process.env.GEMINI_API_KEY)
+  configured: Boolean(process.env.GEMINI_API_KEY),
+  webSearch: true, conversationMemory: true
 }));
 
 app.post("/api/chat", async (req, res) => {
@@ -23,16 +24,39 @@ app.post("/api/chat", async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       return res.status(503).json({ error: "Gemini API kaliti serverga ulanmagan." });
     }
-    const client = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    const model = client.getGenerativeModel({
-      model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
-      systemInstruction: "Sen AI Agent nomli yordamchisan. Asosan o‘zbek tilida aniq, foydali va hurmat bilan javob ber. Savol boshqa tilda bo‘lsa, o‘sha tilda javob ber. Bilmagan narsangni to‘qib chiqarmagin."
+
+    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-16) : [];
+    const contents = history
+      .filter(item => item && ["user", "model"].includes(item.role) && typeof item.text === "string")
+      .map(item => ({ role: item.role, parts: [{ text: item.text.slice(0, 12000) }] }));
+    contents.push({ role: "user", parts: [{ text: message }] });
+
+    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    const result = await ai.models.generateContent({
+      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+      contents,
+      config: {
+        systemInstruction: "Sen AI Agent nomli yordamchisan. Asosan o‘zbek tilida aniq, foydali va hurmat bilan javob ber. Suhbat tarixidagi xabarlarni hisobga ol. Kerak bo‘lsa Google Search orqali internetdan yangi ma’lumot qidir. Internetdan olingan ma’lumotlarda manbalarni ko‘rsat. Bilmagan narsangni to‘qib chiqarmagin.",
+        tools: [{ googleSearch: {} }]
+      }
     });
-    const result = await model.generateContent(message);
-    return res.json({ answer: result.response.text() });
+
+    const candidate = result.candidates?.[0];
+    const grounding = candidate?.groundingMetadata;
+    const sources = (grounding?.groundingChunks || [])
+      .filter(chunk => chunk.web?.uri)
+      .map(chunk => ({ title: chunk.web.title || chunk.web.uri, url: chunk.web.uri }))
+      .filter((item, index, arr) => arr.findIndex(x => x.url === item.url) === index)
+      .slice(0, 8);
+
+    return res.json({
+      answer: result.text || "Javob bo‘sh qaytdi.",
+      sources,
+      searchEntryPoint: grounding?.searchEntryPoint?.renderedContent || null
+    });
   } catch (error) {
     console.error("Gemini error:", error?.message || error);
-    return res.status(500).json({ error: "AI hozir javob bera olmadi. API sozlamalarini tekshiring." });
+    return res.status(500).json({ error: "AI hozir javob bera olmadi. Render loglarini tekshiring." });
   }
 });
 
