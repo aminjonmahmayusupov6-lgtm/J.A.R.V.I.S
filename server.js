@@ -162,4 +162,4 @@ async function telegramPollingLoop() {
 if (telegramToken) telegramPollingLoop();
 else console.log("Telegram bot disabled: TELEGRAM_BOT_TOKEN is not set.");
 
-app.listen(PORT, () => console.log(\`AI Agent server running on port \${PORT}\`));
+app.listen(PORT, () => console.log(`AI Agent server running on port ${PORT}`));
